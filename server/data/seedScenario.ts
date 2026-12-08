@@ -1,0 +1,323 @@
+import type {
+  EmergencyEvent,
+  ReliefOrder,
+  RoadSegment,
+  Supplier,
+  Vehicle,
+} from '../models/domain.js';
+
+export interface ScenarioData {
+  scenarioName: string;
+  emergencies: EmergencyEvent[];
+  suppliers: Supplier[];
+  vehicles: Vehicle[];
+  orders: ReliefOrder[];
+  roads: RoadSegment[];
+}
+
+export function createSeedScenario(): ScenarioData {
+  return {
+    scenarioName: 'Coastal Monsoon Flood Response (Simulated)',
+    emergencies: [
+      {
+        id: 'em-001',
+        title: 'Flash Flooding & Levee Breach',
+        region: 'Riverside District',
+        severity: 'critical',
+        affectedPopulation: 14500,
+        weather: 'flood_warning',
+        coordinates: { lat: 13.0827, lng: 80.2707 },
+        status: 'active',
+        reportedAt: '2026-12-08T04:15:00.000Z',
+        description:
+          'Primary river levee breached following 180mm overnight rainfall. Low-lying wards require drinking water and medical kits.',
+      },
+      {
+        id: 'em-002',
+        title: 'Storm Surge & Power Disruption',
+        region: 'Harbor Lowlands',
+        severity: 'high',
+        affectedPopulation: 8200,
+        weather: 'storm',
+        coordinates: { lat: 13.05, lng: 80.29 },
+        status: 'active',
+        reportedAt: '2026-12-08T05:00:00.000Z',
+        description:
+          'Coastal roads inundated; two emergency shelters operating on backup generators.',
+      },
+      {
+        id: 'em-003',
+        title: 'Landslide & Access Bottleneck',
+        region: 'North Valley',
+        severity: 'moderate',
+        affectedPopulation: 3400,
+        weather: 'heavy_rain',
+        coordinates: { lat: 13.135, lng: 80.24 },
+        status: 'active',
+        reportedAt: '2026-12-08T05:30:00.000Z',
+        description:
+          'Slope runoff narrowed primary highway to one lane; preventive food and shelter rations requested.',
+      },
+    ],
+    suppliers: [
+      {
+        id: 'sup-001',
+        name: 'Central Metro Relief Depot',
+        region: 'Central Hub',
+        coordinates: { lat: 13.0674, lng: 80.2376 },
+        status: 'operational',
+        inventory: [
+          {
+            id: 'inv-water-1',
+            name: 'Bottled Water Packs (12L)',
+            category: 'water',
+            quantity: 600,
+            unit: 'packs',
+            weightPerUnitKg: 12,
+          },
+          {
+            id: 'inv-food-1',
+            name: 'Ready-to-Eat Meal Kits',
+            category: 'food',
+            quantity: 450,
+            unit: 'boxes',
+            weightPerUnitKg: 5,
+          },
+          {
+            id: 'inv-med-1',
+            name: 'Trauma & First-Aid Kits',
+            category: 'medical',
+            quantity: 120,
+            unit: 'kits',
+            weightPerUnitKg: 4,
+          },
+        ],
+      },
+      {
+        id: 'sup-002',
+        name: 'Westgate Medical & Shelter Warehouse',
+        region: 'Westgate',
+        coordinates: { lat: 13.085, lng: 80.19 },
+        status: 'operational',
+        inventory: [
+          {
+            id: 'inv-med-2',
+            name: 'Water Purification Tablets',
+            category: 'medical',
+            quantity: 300,
+            unit: 'packs',
+            weightPerUnitKg: 1,
+          },
+          {
+            id: 'inv-shelter-1',
+            name: 'Thermal Blankets & Tarps',
+            category: 'shelter',
+            quantity: 280,
+            unit: 'bundles',
+            weightPerUnitKg: 6,
+          },
+        ],
+      },
+      {
+        id: 'sup-003',
+        name: 'South Port Logistics Yard',
+        region: 'South Port',
+        coordinates: { lat: 13.01, lng: 80.22 },
+        status: 'limited',
+        inventory: [
+          {
+            id: 'inv-equip-1',
+            name: 'Portable Dewatering Pumps',
+            category: 'equipment',
+            quantity: 18,
+            unit: 'units',
+            weightPerUnitKg: 35,
+          },
+          {
+            id: 'inv-water-2',
+            name: 'Potable Water Jerrycans (20L)',
+            category: 'water',
+            quantity: 140,
+            unit: 'cans',
+            weightPerUnitKg: 20,
+          },
+        ],
+      },
+    ],
+    vehicles: [
+      {
+        id: 'veh-001',
+        callSign: 'RESCUE-TRK-01',
+        type: 'truck',
+        capacityKg: 3500,
+        status: 'available',
+        currentLocation: { name: 'Central Hub', lat: 13.0674, lng: 80.2376 },
+      },
+      {
+        id: 'veh-002',
+        callSign: 'RESCUE-VAN-02',
+        type: 'van',
+        capacityKg: 1200,
+        status: 'available',
+        currentLocation: { name: 'Westgate', lat: 13.085, lng: 80.19 },
+      },
+      {
+        id: 'veh-003',
+        callSign: 'AMPHIB-BOAT-03',
+        type: 'boat',
+        capacityKg: 900,
+        status: 'in_transit',
+        currentLocation: { name: 'Harbor Approach', lat: 13.058, lng: 80.281 },
+      },
+      {
+        id: 'veh-004',
+        callSign: 'CARGO-TRK-04',
+        type: 'truck',
+        capacityKg: 4000,
+        status: 'maintenance',
+        currentLocation: { name: 'South Port', lat: 13.01, lng: 80.22 },
+      },
+    ],
+    roads: [
+      {
+        id: 'rd-001',
+        name: 'Central–Riverside Causeway',
+        fromRegion: 'Central Hub',
+        toRegion: 'Riverside District',
+        status: 'blocked',
+        distanceKm: 6.4,
+        estimatedMinutes: 18,
+      },
+      {
+        id: 'rd-002',
+        name: 'Westgate Elevated Bypass',
+        fromRegion: 'Westgate',
+        toRegion: 'Riverside District',
+        status: 'open',
+        distanceKm: 11.2,
+        estimatedMinutes: 26,
+      },
+      {
+        id: 'rd-003',
+        name: 'Central–Harbor Arterial',
+        fromRegion: 'Central Hub',
+        toRegion: 'Harbor Lowlands',
+        status: 'hazardous',
+        distanceKm: 8.5,
+        estimatedMinutes: 32,
+      },
+      {
+        id: 'rd-004',
+        name: 'Westgate–North Valley Ridge',
+        fromRegion: 'Westgate',
+        toRegion: 'North Valley',
+        status: 'open',
+        distanceKm: 9.8,
+        estimatedMinutes: 22,
+      },
+      {
+        id: 'rd-005',
+        name: 'South Port Coastal Link',
+        fromRegion: 'South Port',
+        toRegion: 'Harbor Lowlands',
+        status: 'open',
+        distanceKm: 7.4,
+        estimatedMinutes: 19,
+      },
+      {
+        id: 'rd-006',
+        name: 'Central–Westgate Connector',
+        fromRegion: 'Central Hub',
+        toRegion: 'Westgate',
+        status: 'open',
+        distanceKm: 7.0,
+        estimatedMinutes: 15,
+      },
+    ],
+    orders: [
+      {
+        id: 'ord-101',
+        emergencyId: 'em-001',
+        region: 'Riverside District',
+        priorityScore: 94,
+        requestedItems: [
+          {
+            itemId: 'inv-water-1',
+            itemName: 'Bottled Water Packs (12L)',
+            category: 'water',
+            quantity: 120,
+            unit: 'packs',
+          },
+          {
+            itemId: 'inv-med-1',
+            itemName: 'Trauma & First-Aid Kits',
+            category: 'medical',
+            quantity: 30,
+            unit: 'kits',
+          },
+        ],
+        assignedVehicleId: null,
+        supplierId: null,
+        status: 'pending',
+        createdAt: '2026-12-08T04:30:00.000Z',
+      },
+      {
+        id: 'ord-102',
+        emergencyId: 'em-002',
+        region: 'Harbor Lowlands',
+        priorityScore: 81,
+        requestedItems: [
+          {
+            itemId: 'inv-food-1',
+            itemName: 'Ready-to-Eat Meal Kits',
+            category: 'food',
+            quantity: 80,
+            unit: 'boxes',
+          },
+        ],
+        assignedVehicleId: 'veh-003',
+        supplierId: 'sup-001',
+        status: 'in_transit',
+        createdAt: '2026-12-08T05:10:00.000Z',
+      },
+      {
+        id: 'ord-103',
+        emergencyId: 'em-003',
+        region: 'North Valley',
+        priorityScore: 58,
+        requestedItems: [
+          {
+            itemId: 'inv-shelter-1',
+            itemName: 'Thermal Blankets & Tarps',
+            category: 'shelter',
+            quantity: 45,
+            unit: 'bundles',
+          },
+        ],
+        assignedVehicleId: null,
+        supplierId: null,
+        status: 'pending',
+        createdAt: '2026-12-08T05:40:00.000Z',
+      },
+      {
+        id: 'ord-104',
+        emergencyId: 'em-002',
+        region: 'Harbor Lowlands',
+        priorityScore: 76,
+        requestedItems: [
+          {
+            itemId: 'inv-med-2',
+            itemName: 'Water Purification Tablets',
+            category: 'medical',
+            quantity: 60,
+            unit: 'packs',
+          },
+        ],
+        assignedVehicleId: 'veh-002',
+        supplierId: 'sup-002',
+        status: 'delivered',
+        createdAt: '2026-12-08T03:45:00.000Z',
+      },
+    ],
+  };
+}
