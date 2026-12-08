@@ -1,6 +1,32 @@
 import { config } from '../config.js';
 import type { ProposedReliefPlan } from '../models/agent.js';
 import type { Coordinates, DashboardSnapshot } from '../models/domain.js';
+import { z } from 'zod';
+
+const routesResponseSchema = z.object({
+  routes: z
+    .array(
+      z.object({
+        distanceMeters: z.number().positive(),
+        duration: z.string().regex(/^\d+(?:\.\d+)?s$/),
+      }),
+    )
+    .optional(),
+});
+
+const geminiResponseSchema = z.object({
+  candidates: z
+    .array(
+      z.object({
+        content: z
+          .object({
+            parts: z.array(z.object({ text: z.string().optional() })).optional(),
+          })
+          .optional(),
+      }),
+    )
+    .optional(),
+});
 
 export interface GoogleServicesStatus {
   gemini: { configured: boolean; mode: 'live' | 'fallback' };
@@ -12,12 +38,19 @@ export interface RouteEstimateResult {
   source: 'google_routes' | 'simulation';
   distanceKm: number;
   estimatedMinutes: number;
+  warning?: string;
 }
 
 export interface OperationalBriefingResult {
   source: 'gemini' | 'deterministic_fallback';
   summary: string;
   generatedAt: string;
+  warning?: string;
+}
+
+function providerFailureWarning(provider: string, error: unknown): string {
+  const reason = error instanceof Error && error.name === 'TimeoutError' ? 'timed out' : 'failed';
+  return `${provider} request ${reason}; simulated fallback is in use.`;
 }
 
 export function getGoogleServicesStatus(envOverride?: {
@@ -35,7 +68,7 @@ export function getGoogleServicesStatus(envOverride?: {
 
   return {
     gemini: { configured: geminiConfigured, mode: geminiConfigured ? 'live' : 'fallback' },
-    routes: { configured: routesConfigured, mode: routesConfigured ? 'live' : 'fallback' },
+    routes: { configured: routesConfigured, mode: 'fallback' },
     maps: { configured: mapsConfigured, mode: mapsConfigured ? 'live' : 'fallback' },
   };
 }
@@ -90,27 +123,24 @@ export async function estimateRouteWithGoogleRoutes(params: {
       throw new Error(`Routes API returned ${response.status}`);
     }
 
-    const data = (await response.json()) as {
-      routes?: Array<{ distanceMeters?: number; duration?: string }>;
-    };
-    const route = data.routes?.[0];
-    if (!route?.distanceMeters || !route.duration) {
+    const data = routesResponseSchema.safeParse(await response.json());
+    const route = data.success ? data.data.routes?.[0] : undefined;
+    if (!route) {
       throw new Error('Routes API returned empty route');
     }
 
-    const seconds = Number.parseInt(route.duration.replace('s', ''), 10);
+    const seconds = Number.parseFloat(route.duration.slice(0, -1));
     return {
       source: 'google_routes',
       distanceKm: Math.round((route.distanceMeters / 1000) * 10) / 10,
-      estimatedMinutes: Number.isFinite(seconds)
-        ? Math.max(1, Math.round(seconds / 60))
-        : params.fallbackMinutes,
+      estimatedMinutes: Math.max(1, Math.round(seconds / 60)),
     };
-  } catch {
+  } catch (error) {
     return {
       source: 'simulation',
       distanceKm: params.fallbackDistanceKm,
       estimatedMinutes: params.fallbackMinutes,
+      warning: providerFailureWarning('Google Routes', error),
     };
   }
 }
@@ -168,10 +198,10 @@ export async function generateOperationalBriefing(params: {
       });
 
     const response = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(key)}`,
+      'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent',
       {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'X-Goog-Api-Key': key },
         body: JSON.stringify({
           contents: [{ parts: [{ text: prompt }] }],
         }),
@@ -183,10 +213,10 @@ export async function generateOperationalBriefing(params: {
       throw new Error(`Gemini API returned ${response.status}`);
     }
 
-    const data = (await response.json()) as {
-      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-    };
-    const text = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+    const data = geminiResponseSchema.safeParse(await response.json());
+    const text = data.success
+      ? data.data.candidates?.[0]?.content?.parts?.[0]?.text?.trim()
+      : undefined;
     if (!text) {
       throw new Error('Gemini API returned empty text');
     }
@@ -196,11 +226,12 @@ export async function generateOperationalBriefing(params: {
       summary: text,
       generatedAt,
     };
-  } catch {
+  } catch (error) {
     return {
       source: 'deterministic_fallback',
       summary: fallbackSummary,
       generatedAt,
+      warning: providerFailureWarning('Gemini', error),
     };
   }
 }

@@ -1,14 +1,17 @@
 import {
   AgentEventSchema,
+  CoordinationRunResultSchema,
   ProposedReliefPlanSchema,
   type AgentEvent,
   type AgentEventStatus,
   type AgentName,
+  type CoordinationRunResult,
   type ProposedReliefPlan,
 } from '../models/agent.js';
 
 let eventLog: AgentEvent[] = [];
 let reliefPlans: ProposedReliefPlan[] = [];
+let lastCoordinationResult: CoordinationRunResult | null = null;
 let eventCounter = 0;
 
 export function createAgentEvent(params: {
@@ -17,6 +20,7 @@ export function createAgentEvent(params: {
   eventType: string;
   status: AgentEventStatus;
   explanation: string;
+  durationMs?: number;
 }): AgentEvent {
   eventCounter += 1;
   return AgentEventSchema.parse({
@@ -27,7 +31,16 @@ export function createAgentEvent(params: {
     status: params.status,
     timestamp: new Date().toISOString(),
     explanation: params.explanation,
+    ...(params.durationMs === undefined ? {} : { durationMs: params.durationMs }),
   });
+}
+
+export function setLastCoordinationResult(result: CoordinationRunResult): void {
+  lastCoordinationResult = CoordinationRunResultSchema.parse(result);
+}
+
+export function getLastCoordinationResult(): CoordinationRunResult | null {
+  return lastCoordinationResult ? structuredClone(lastCoordinationResult) : null;
 }
 
 export function appendEvents(events: AgentEvent[]): void {
@@ -41,8 +54,8 @@ export function getAgentEvents(): AgentEvent[] {
 export function setProposedPlans(plans: ProposedReliefPlan[]): void {
   const validated = plans.map((p) => ProposedReliefPlanSchema.parse(p));
   const nonProposed = reliefPlans.filter((p) => p.status !== 'proposed');
-  const existingIds = new Set(nonProposed.map((p) => p.orderId));
-  const freshPlans = validated.filter((p) => !existingIds.has(p.orderId));
+  const existingIds = new Set(nonProposed.map((p) => p.id));
+  const freshPlans = validated.filter((p) => !existingIds.has(p.id));
   reliefPlans = [...freshPlans, ...nonProposed];
 }
 
@@ -128,5 +141,6 @@ export function markProposedPlansStaleWhere(
 export function clearAgentState(): void {
   eventLog = [];
   reliefPlans = [];
+  lastCoordinationResult = null;
   eventCounter = 0;
 }

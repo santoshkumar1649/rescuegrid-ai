@@ -2,7 +2,7 @@ export type EmergencySeverity = 'low' | 'moderate' | 'high' | 'critical';
 export type WeatherCondition = 'clear' | 'rain' | 'heavy_rain' | 'storm' | 'flood_warning';
 export type SupplyCategory = 'food' | 'water' | 'medical' | 'shelter' | 'equipment';
 export type VehicleType = 'truck' | 'van' | 'boat' | 'helicopter';
-export type VehicleStatus = 'available' | 'in_transit' | 'maintenance';
+export type VehicleStatus = 'available' | 'reserved' | 'in_transit' | 'maintenance';
 export type RoadStatus = 'open' | 'hazardous' | 'blocked';
 export type OrderStatus = 'pending' | 'approved' | 'in_transit' | 'delivered';
 
@@ -91,8 +91,12 @@ export interface DashboardSummary {
   criticalEmergencies: number;
   totalInventoryUnits: number;
   availableVehicles: number;
+  reservedVehicles: number;
   totalVehicles: number;
+  inTransitVehicles: number;
+  maintenanceVehicles: number;
   pendingOrders: number;
+  approvedOrders: number;
   deliveriesInProgress: number;
   completedDeliveries: number;
   blockedRoads: number;

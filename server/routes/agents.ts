@@ -5,10 +5,12 @@ import {
   appendEvents,
   createAgentEvent,
   getAgentEvents,
+  getLastCoordinationResult,
   getReliefPlanById,
   getReliefPlans,
   markReliefPlanStale,
   setProposedPlans,
+  setLastCoordinationResult,
   updateReliefPlanStatus,
 } from '../services/agentEventService.js';
 import {
@@ -20,8 +22,10 @@ export const agentsRouter = Router();
 
 agentsRouter.post('/agents/run', (_req, res) => {
   const scenario = getScenarioSnapshotForAgents();
-  const result = runCoordinationWorkflow(scenario);
+  const approvedPlans = getReliefPlans().filter((plan) => plan.status === 'approved');
+  const result = runCoordinationWorkflow(scenario, undefined, approvedPlans);
 
+  setLastCoordinationResult(result);
   appendEvents(result.events);
   if (result.status === 'completed') {
     setProposedPlans(result.proposedPlans);
@@ -29,6 +33,10 @@ agentsRouter.post('/agents/run', (_req, res) => {
 
   const statusCode = result.status === 'completed' ? 200 : 500;
   res.status(statusCode).json(result);
+});
+
+agentsRouter.get('/agents/run/latest', (_req, res) => {
+  res.status(200).json({ result: getLastCoordinationResult() });
 });
 
 agentsRouter.get('/agents/events', (_req, res) => {

@@ -54,7 +54,7 @@ export const SupplierSchema = z.object({
 });
 
 export const VehicleTypeSchema = z.enum(['truck', 'van', 'boat', 'helicopter']);
-export const VehicleStatusSchema = z.enum(['available', 'in_transit', 'maintenance']);
+export const VehicleStatusSchema = z.enum(['available', 'reserved', 'in_transit', 'maintenance']);
 
 export const VehicleSchema = z.object({
   id: z.string().min(1),
@@ -109,8 +109,12 @@ export const DashboardSummarySchema = z.object({
   criticalEmergencies: z.number().int().nonnegative(),
   totalInventoryUnits: z.number().int().nonnegative(),
   availableVehicles: z.number().int().nonnegative(),
+  reservedVehicles: z.number().int().nonnegative(),
   totalVehicles: z.number().int().nonnegative(),
+  inTransitVehicles: z.number().int().nonnegative(),
+  maintenanceVehicles: z.number().int().nonnegative(),
   pendingOrders: z.number().int().nonnegative(),
+  approvedOrders: z.number().int().nonnegative(),
   deliveriesInProgress: z.number().int().nonnegative(),
   completedDeliveries: z.number().int().nonnegative(),
   blockedRoads: z.number().int().nonnegative(),

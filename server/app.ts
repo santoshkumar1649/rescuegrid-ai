@@ -4,14 +4,28 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { config } from './config.js';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
+import { createOperatorAuth } from './middleware/operatorAuth.js';
 import { createRateLimiter } from './middleware/rateLimit.js';
 import { agentsRouter } from './routes/agents.js';
 import { dashboardRouter } from './routes/dashboard.js';
 import { servicesRouter } from './routes/services.js';
 import { simulationRouter } from './routes/simulation.js';
 
-export function createApp(): Express {
+interface AppOptions {
+  operatorPassword?: string;
+  secureCookies?: boolean;
+  skipRateLimitsInTest?: boolean;
+  operatorSessionClock?: () => number;
+}
+
+export function createApp(options: AppOptions = {}): Express {
   const app = express();
+  const operatorAuth = createOperatorAuth({
+    password: options.operatorPassword ?? config.operatorPassword,
+    secureCookies: options.secureCookies ?? config.isProduction,
+    now: options.operatorSessionClock,
+  });
+  const skipRateLimitsInTest = options.skipRateLimitsInTest ?? true;
 
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
@@ -35,10 +49,15 @@ export function createApp(): Express {
   );
   app.use(express.json({ limit: '1mb' }));
 
+  const loginLimiter = createRateLimiter({
+    windowMs: 15 * 60_000,
+    maxRequests: 5,
+    skipInTest: skipRateLimitsInTest,
+  });
   const mutationLimiter = createRateLimiter({
     windowMs: 60_000,
-    maxRequests: 120,
-    skipInTest: true,
+    maxRequests: 30,
+    skipInTest: skipRateLimitsInTest,
   });
 
   app.get('/api/health', (_req, res) => {
@@ -49,9 +68,22 @@ export function createApp(): Express {
     });
   });
 
-  app.use('/api/agents/run', mutationLimiter);
-  app.use('/api/agents/briefing', mutationLimiter);
-  app.use('/api/simulation', mutationLimiter);
+  app.post('/api/operator/login', loginLimiter, operatorAuth.login);
+  app.get('/api/operator/session', operatorAuth.sessionStatus);
+  app.post(
+    '/api/operator/logout',
+    mutationLimiter,
+    operatorAuth.protectMutation,
+    operatorAuth.logout,
+  );
+  app.use('/api', (req, res, next) => {
+    if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) {
+      next();
+      return;
+    }
+
+    mutationLimiter(req, res, () => operatorAuth.protectMutation(req, res, next));
+  });
 
   app.use('/api', dashboardRouter);
   app.use('/api', agentsRouter);

@@ -50,28 +50,65 @@ export function runLogisticsCoordinatorAgent(input: CoordinatorInput): ProposedR
       .filter((u) => u.orderId === rec.orderId)
       .map((u) => `${u.itemName}: short ${u.shortfallQuantity} ${u.unit}`);
 
-    const totalOrderPlans = input.fleetRoute.recommendations.filter(
-      (r) => r.orderId === rec.orderId && r.feasible,
+    const failedRoutes = input.fleetRoute.recommendations.filter(
+      (route) =>
+        route.orderId === rec.orderId &&
+        route.supplierId !== rec.supplierId &&
+        !route.feasible,
     ).length;
+    const unroutedAllocations = input.supplyInventory.allocations
+      .filter(
+        (allocation) =>
+          allocation.orderId === rec.orderId &&
+          input.fleetRoute.recommendations.some(
+            (route) =>
+              route.orderId === allocation.orderId &&
+              route.supplierId === allocation.supplierId &&
+              !route.feasible,
+          ),
+      )
+      .map(
+        (allocation) =>
+          `${allocation.allocatedQuantity} ${allocation.unit} ${allocation.itemName} from ${allocation.supplierName} could not be routed`,
+      );
+    const previousAllocations = input.supplyInventory.committedAllocations
+      .filter((allocation) => allocation.orderId === rec.orderId)
+      .map((allocation) => ({
+        itemId: allocation.itemId,
+        itemName: allocation.itemName,
+        quantity: allocation.quantity,
+        unit: allocation.unit,
+        supplierName: allocation.supplierName,
+      }));
 
     const fulfilmentStatus: ProposedReliefPlan['fulfilmentStatus'] =
-      unmetNotes.length > 0 ? 'partial' : 'full';
+      unmetNotes.length > 0 || unroutedAllocations.length > 0 ? 'partial' : 'full';
 
     const hazardNote = rec.containsHazardousRoad
       ? ' Route includes a penalized hazardous corridor; caution advised.'
       : ' Route uses open, non-blocked corridors.';
 
+    const routeConstraintNote =
+      failedRoutes > 0
+        ? ` ${failedRoutes} other supplier/route leg(s) could not be routed.`
+        : '';
     const splitNote =
-      totalOrderPlans > 1 ? ` Fulfilled via multi-supplier split (${totalOrderPlans} legs).` : '';
+      previousAllocations.length > 0
+        ? ` ${previousAllocations.length} previously approved allocation line(s) remain reserved.`
+        : '';
+    const totalOrderPlans = input.fleetRoute.recommendations.filter(
+      (route) => route.orderId === rec.orderId && route.feasible,
+    ).length;
+    const multiSupplierNote =
+      totalOrderPlans > 1 ? ` Fulfilled via multi-supplier split (${totalOrderPlans} feasible legs).` : '';
 
     const decisionExplanation =
       `Prioritized ${rec.region} (score ${priorityEntry.priorityScore}/100, ${priorityEntry.severity}). ` +
       `Selected ${firstAlloc.supplierName} for ${allocations.length} supply line(s) (${rec.requiredWeightKg} kg) ` +
       `assigned to ${rec.vehicleCallSign} (${rec.vehicleCapacityKg} kg capacity, objective cost ${rec.optimisationScore}).` +
-      `${hazardNote}${splitNote}`;
+      `${hazardNote}${multiSupplierNote}${routeConstraintNote}${splitNote}`;
 
-    const planId =
-      totalOrderPlans > 1 ? `plan-${rec.orderId}-${rec.supplierId}` : `plan-${rec.orderId}`;
+    const planId = `plan-${input.runId}-${rec.orderId}-${rec.supplierId}`;
 
     const plan = ProposedReliefPlanSchema.parse({
       id: planId,
@@ -89,6 +126,7 @@ export function runLogisticsCoordinatorAgent(input: CoordinatorInput): ProposedR
         quantity: a.allocatedQuantity,
         unit: a.unit,
       })),
+      previouslyApprovedSupplies: previousAllocations,
       vehicleId: rec.vehicleId,
       vehicleCallSign: rec.vehicleCallSign,
       vehicleCapacityKg: rec.vehicleCapacityKg,
@@ -102,7 +140,7 @@ export function runLogisticsCoordinatorAgent(input: CoordinatorInput): ProposedR
       optimisationScore: rec.optimisationScore,
       alternativesConsidered: rec.alternativesConsidered,
       decisionExplanation,
-      unmetDemand: unmetNotes,
+      unmetDemand: [...unmetNotes, ...unroutedAllocations],
       status: 'proposed',
       operatorNote: null,
       createdAt: now,

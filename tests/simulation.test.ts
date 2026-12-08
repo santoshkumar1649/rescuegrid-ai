@@ -1,22 +1,28 @@
 import request from 'supertest';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { createApp } from '../server/app.js';
+import {
+  createAuthenticatedOperator,
+  testOperatorPassword,
+} from './helpers/operatorTestClient.js';
 
 describe('Stage 4: Interactive Disruption Simulator', () => {
-  const app = createApp();
+  const app = createApp({ operatorPassword: testOperatorPassword });
+  let operator: Awaited<ReturnType<typeof createAuthenticatedOperator>>;
 
   beforeEach(async () => {
-    await request(app).post('/api/simulation/reset');
+    operator = await createAuthenticatedOperator(app);
+    await operator.post('/api/simulation/reset');
   });
 
   it('blocks a road corridor, marks affected proposed plans stale, and avoids it on replan', async () => {
-    const run1 = await request(app).post('/api/agents/run');
+    const run1 = await operator.post('/api/agents/run');
     const riversidePlan = run1.body.proposedPlans.find(
       (p: { orderId: string }) => p.orderId === 'ord-101',
     );
     expect(riversidePlan).toBeDefined();
 
-    const blockRes = await request(app)
+    const blockRes = await operator
       .post('/api/simulation/roads/block')
       .send({ roadId: 'rd-002' });
 
@@ -30,7 +36,7 @@ describe('Stage 4: Interactive Disruption Simulator', () => {
     );
     expect(updatedPlan.feasibility).toBe('stale');
 
-    const run2 = await request(app).post('/api/agents/run');
+    const run2 = await operator.post('/api/agents/run');
     const replannedRiverside = run2.body.proposedPlans.find(
       (p: { orderId: string }) => p.orderId === 'ord-101',
     );
@@ -38,9 +44,9 @@ describe('Stage 4: Interactive Disruption Simulator', () => {
   });
 
   it('disables an available vehicle and prevents it from being assigned on replanning', async () => {
-    await request(app).post('/api/agents/run');
+    await operator.post('/api/agents/run');
 
-    const disableRes = await request(app)
+    const disableRes = await operator
       .post('/api/simulation/vehicles/disable')
       .send({ vehicleId: 'veh-001' });
 
@@ -50,7 +56,7 @@ describe('Stage 4: Interactive Disruption Simulator', () => {
     );
     expect(veh001.status).toBe('maintenance');
 
-    const runAfter = await request(app).post('/api/agents/run');
+    const runAfter = await operator.post('/api/agents/run');
     const assignedVehicles = runAfter.body.proposedPlans.map(
       (p: { vehicleId: string }) => p.vehicleId,
     );
@@ -58,14 +64,14 @@ describe('Stage 4: Interactive Disruption Simulator', () => {
   });
 
   it('depletes supplier stock without allowing negative inventory and rejects invalid quantities', async () => {
-    const invalidRes = await request(app)
+    const invalidRes = await operator
       .post('/api/simulation/suppliers/deplete')
       .send({ supplierId: 'sup-001', itemId: 'inv-water-1', quantity: -10 });
 
     expect(invalidRes.status).toBe(400);
 
     // Deplete more than 600 available -> clamps to 0
-    const depleteRes = await request(app)
+    const depleteRes = await operator
       .post('/api/simulation/suppliers/deplete')
       .send({ supplierId: 'sup-001', itemId: 'inv-water-1', quantity: 9999 });
 
@@ -78,12 +84,12 @@ describe('Stage 4: Interactive Disruption Simulator', () => {
   });
 
   it('escalates emergency severity, increases priority on replan, and rejects escalating critical', async () => {
-    const run1 = await request(app).post('/api/agents/run');
+    const run1 = await operator.post('/api/agents/run');
     const northValleyBefore = run1.body.demandPriority.rankedLocations.find(
       (l: { emergencyId: string }) => l.emergencyId === 'em-003',
     );
 
-    const escalateRes = await request(app)
+    const escalateRes = await operator
       .post('/api/simulation/emergencies/escalate')
       .send({ emergencyId: 'em-003' });
 
@@ -93,21 +99,21 @@ describe('Stage 4: Interactive Disruption Simulator', () => {
     );
     expect(em003.severity).toBe('high');
 
-    const run2 = await request(app).post('/api/agents/run');
+    const run2 = await operator.post('/api/agents/run');
     const northValleyAfter = run2.body.demandPriority.rankedLocations.find(
       (l: { emergencyId: string }) => l.emergencyId === 'em-003',
     );
     expect(northValleyAfter.priorityScore).toBeGreaterThan(northValleyBefore.priorityScore);
 
     // Escalating an already critical emergency (em-001) fails without mutating
-    const criticalRes = await request(app)
+    const criticalRes = await operator
       .post('/api/simulation/emergencies/escalate')
       .send({ emergencyId: 'em-001' });
     expect(criticalRes.status).toBe(409);
   });
 
   it('adds a valid emergency and rejects invalid emergency input without mutating state', async () => {
-    const invalidRes = await request(app).post('/api/simulation/emergencies').send({
+    const invalidRes = await operator.post('/api/simulation/emergencies').send({
       title: 'A',
       region: '',
       severity: 'critical',
@@ -119,7 +125,7 @@ describe('Stage 4: Interactive Disruption Simulator', () => {
     const dashBefore = await request(app).get('/api/dashboard');
     expect(dashBefore.body.emergencies).toHaveLength(3);
 
-    const validRes = await request(app).post('/api/simulation/emergencies').send({
+    const validRes = await operator.post('/api/simulation/emergencies').send({
       title: 'Substation Flood & Outage',
       region: 'North Valley',
       severity: 'high',
@@ -133,12 +139,12 @@ describe('Stage 4: Interactive Disruption Simulator', () => {
   });
 
   it('resets scenario and clears simulation events and plans', async () => {
-    await request(app)
+    await operator
       .post('/api/simulation/roads/block')
       .send({ roadId: 'rd-002' });
-    await request(app).post('/api/agents/run');
+    await operator.post('/api/agents/run');
 
-    const resetRes = await request(app).post('/api/simulation/reset');
+    const resetRes = await operator.post('/api/simulation/reset');
     expect(resetRes.status).toBe(200);
     expect(resetRes.body.summary.blockedRoads).toBe(1);
     expect(resetRes.body.emergencies).toHaveLength(3);

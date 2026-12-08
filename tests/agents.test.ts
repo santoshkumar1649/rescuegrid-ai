@@ -116,6 +116,7 @@ describe('Specialised Emergency Logistics Agents', () => {
           unmetQuantity: 0,
         },
       ],
+      committedAllocations: [],
       unmetItems: [],
     });
 
@@ -191,6 +192,10 @@ describe('Specialised Emergency Logistics Agents', () => {
     expect(failedResult.status).toBe('failed');
     expect(failedResult.error).toBe('Simulated sensor failure');
     expect(failedResult.proposedPlans).toHaveLength(0);
-    expect(failedResult.events.some((e) => e.status === 'failed')).toBe(true);
+    expect(
+      failedResult.events.some(
+        (event) => event.status === 'failed' && event.agentName === 'SituationAwarenessAgent',
+      ),
+    ).toBe(true);
   });
 });

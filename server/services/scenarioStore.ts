@@ -11,6 +11,7 @@ import {
 import type { AddEmergencyInput } from '../models/simulation.js';
 import {
   clearAgentState,
+  getReliefPlans,
   markProposedPlansStaleWhere,
 } from './agentEventService.js';
 
@@ -23,14 +24,19 @@ function buildSummary(data: ScenarioData): DashboardSummary {
 
   const totalInventoryUnits = data.suppliers.reduce(
     (sum, supplier) =>
-      sum + supplier.inventory.reduce((itemSum, item) => itemSum + item.quantity, 0),
+      sum +
+      (supplier.status === 'offline'
+        ? 0
+        : supplier.inventory.reduce((itemSum, item) => itemSum + item.quantity, 0)),
     0,
   );
 
   const availableVehicles = data.vehicles.filter((v) => v.status === 'available').length;
-  const pendingOrders = data.orders.filter(
-    (o) => o.status === 'pending' || o.status === 'approved',
-  ).length;
+  const reservedVehicles = data.vehicles.filter((v) => v.status === 'reserved').length;
+  const inTransitVehicles = data.vehicles.filter((v) => v.status === 'in_transit').length;
+  const maintenanceVehicles = data.vehicles.filter((v) => v.status === 'maintenance').length;
+  const pendingOrders = data.orders.filter((o) => o.status === 'pending').length;
+  const approvedOrders = data.orders.filter((o) => o.status === 'approved').length;
   const deliveriesInProgress = data.orders.filter((o) => o.status === 'in_transit').length;
   const completedDeliveries = data.orders.filter((o) => o.status === 'delivered').length;
   const blockedRoads = data.roads.filter((r) => r.status === 'blocked').length;
@@ -41,8 +47,12 @@ function buildSummary(data: ScenarioData): DashboardSummary {
     criticalEmergencies,
     totalInventoryUnits,
     availableVehicles,
+    reservedVehicles,
     totalVehicles: data.vehicles.length,
+    inTransitVehicles,
+    maintenanceVehicles,
     pendingOrders,
+    approvedOrders,
     deliveriesInProgress,
     completedDeliveries,
     blockedRoads,
@@ -78,6 +88,10 @@ export type ApprovalValidationResult =
  * Atomically reserves supplier stock, vehicle, and order status if valid.
  */
 export function tryApproveReliefPlan(plan: ProposedReliefPlan): ApprovalValidationResult {
+  if (plan.status !== 'proposed' || plan.feasibility !== 'feasible') {
+    return { ok: false, reason: 'Only feasible, proposed plans can be approved.' };
+  }
+
   const emergency = currentScenario.emergencies.find((e) => e.id === plan.emergencyId);
   if (!emergency || emergency.status !== 'active') {
     return { ok: false, reason: `Emergency ${plan.emergencyId} is no longer active.` };
@@ -95,20 +109,105 @@ export function tryApproveReliefPlan(plan: ProposedReliefPlan): ApprovalValidati
       reason: `Order ${plan.orderId} is no longer pending (current status: ${order?.status ?? 'missing'}).`,
     };
   }
+  if (order.emergencyId !== plan.emergencyId || order.region !== plan.destination) {
+    return { ok: false, reason: 'Plan incident or destination no longer matches its relief order.' };
+  }
 
   const supplier = currentScenario.suppliers.find((s) => s.id === plan.supplierId);
   if (!supplier || supplier.status === 'offline') {
     return { ok: false, reason: `Supplier ${plan.supplierName} is offline or unavailable.` };
   }
 
+  if (plan.selectedSupplies.length === 0) {
+    return { ok: false, reason: 'Plan has no allocated supplies.' };
+  }
+
+  const reservationsByItem = new Map<string, { quantity: number; weightKg: number; name: string }>();
+  const alreadyApprovedPlans = getReliefPlans().filter(
+    (existing) => existing.orderId === order.id && existing.status === 'approved',
+  );
+  const requestedByNameAndUnit = new Map<string, number>();
+  for (const requestedItem of order.requestedItems) {
+    const key = `${requestedItem.itemName}\u0000${requestedItem.unit}`;
+    requestedByNameAndUnit.set(
+      key,
+      (requestedByNameAndUnit.get(key) ?? 0) + requestedItem.quantity,
+    );
+  }
+
+  const allocatedByNameAndUnit = new Map<string, number>();
+  for (const approvedPlan of alreadyApprovedPlans) {
+    for (const allocated of approvedPlan.selectedSupplies) {
+      const key = `${allocated.itemName}\u0000${allocated.unit}`;
+      allocatedByNameAndUnit.set(
+        key,
+        (allocatedByNameAndUnit.get(key) ?? 0) + allocated.quantity,
+      );
+    }
+  }
+
   for (const reqItem of plan.selectedSupplies) {
-    const stockItem = supplier.inventory.find((i) => i.id === reqItem.itemId);
-    if (!stockItem || stockItem.quantity < reqItem.quantity) {
+    if (!Number.isInteger(reqItem.quantity) || reqItem.quantity <= 0) {
       return {
         ok: false,
-        reason: `Insufficient stock for ${reqItem.itemName} at ${supplier.name} (needed ${reqItem.quantity}, available ${stockItem?.quantity ?? 0}).`,
+        reason: `Invalid allocation quantity for ${reqItem.itemName}.`,
       };
     }
+
+    const stockItem = supplier.inventory.find((item) => item.id === reqItem.itemId);
+    if (!stockItem) {
+      return { ok: false, reason: `Supply item ${reqItem.itemName} is unavailable at ${supplier.name}.` };
+    }
+
+    const demandKey = `${reqItem.itemName}\u0000${reqItem.unit}`;
+    const requestedQuantity = requestedByNameAndUnit.get(demandKey) ?? 0;
+    const previouslyAllocated = allocatedByNameAndUnit.get(demandKey) ?? 0;
+    const currentAllocation = (reservationsByItem.get(stockItem.id)?.quantity ?? 0) + reqItem.quantity;
+    if (previouslyAllocated + currentAllocation > requestedQuantity) {
+      return {
+        ok: false,
+        reason: `Allocation for ${reqItem.itemName} exceeds the remaining order demand.`,
+      };
+    }
+
+    const itemReservation = reservationsByItem.get(stockItem.id) ?? {
+      quantity: 0,
+      weightKg: 0,
+      name: reqItem.itemName,
+    };
+    itemReservation.quantity += reqItem.quantity;
+    itemReservation.weightKg += reqItem.quantity * stockItem.weightPerUnitKg;
+    reservationsByItem.set(stockItem.id, itemReservation);
+  }
+
+  const approvedByNameAndUnit = new Map(allocatedByNameAndUnit);
+  for (const reqItem of plan.selectedSupplies) {
+    const key = `${reqItem.itemName}\u0000${reqItem.unit}`;
+    approvedByNameAndUnit.set(
+      key,
+      (approvedByNameAndUnit.get(key) ?? 0) + reqItem.quantity,
+    );
+  }
+  const orderFullyReserved = Array.from(requestedByNameAndUnit).every(
+    ([key, requestedQuantity]) => (approvedByNameAndUnit.get(key) ?? 0) >= requestedQuantity,
+  );
+
+  for (const [itemId, reservation] of reservationsByItem) {
+    const stockItem = supplier.inventory.find((item) => item.id === itemId);
+    if (!stockItem || stockItem.quantity < reservation.quantity) {
+      return {
+        ok: false,
+        reason: `Insufficient stock for ${reservation.name} at ${supplier.name} (needed ${reservation.quantity}, available ${stockItem?.quantity ?? 0}).`,
+      };
+    }
+  }
+
+  const allocatedWeightKg = Array.from(reservationsByItem.values()).reduce(
+    (sum, reservation) => sum + reservation.weightKg,
+    0,
+  );
+  if (Math.abs(allocatedWeightKg - plan.totalWeightKg) > 0.01) {
+    return { ok: false, reason: 'Plan cargo weight no longer matches its allocated supplies.' };
   }
 
   const vehicle = currentScenario.vehicles.find((v) => v.id === plan.vehicleId);
@@ -153,18 +252,33 @@ export function tryApproveReliefPlan(plan: ProposedReliefPlan): ApprovalValidati
     };
   }
 
-  // All constraints verified: apply atomic reservations
-  for (const reqItem of plan.selectedSupplies) {
-    const stockItem = supplier.inventory.find((i) => i.id === reqItem.itemId);
-    if (stockItem) {
-      stockItem.quantity -= reqItem.quantity;
-    }
+  const currentRouteRegions = [...legToSupplier.regions, ...legToDest.regions.slice(1)];
+  const currentRouteRoadNames = [...legToSupplier.roadNames, ...legToDest.roadNames];
+  if (
+    currentRouteRegions.join('\u0000') !== plan.plannedRoute.join('\u0000') ||
+    currentRouteRoadNames.join('\u0000') !== plan.routeRoadNames.join('\u0000')
+  ) {
+    return {
+      ok: false,
+      reason: `The displayed route for ${plan.destination} has changed; re-run coordination before approval.`,
+    };
   }
 
-  vehicle.status = 'in_transit';
-  order.status = 'approved';
-  order.assignedVehicleId = vehicle.id;
-  order.supplierId = supplier.id;
+  // All constraints verified: apply atomic reservations
+  for (const [itemId, reservation] of reservationsByItem) {
+    const stockItem = supplier.inventory.find((item) => item.id === itemId);
+    if (stockItem) stockItem.quantity -= reservation.quantity;
+  }
+
+  vehicle.status = 'reserved';
+  order.status = orderFullyReserved ? 'approved' : 'pending';
+  if (alreadyApprovedPlans.length === 0) {
+    order.assignedVehicleId = vehicle.id;
+    order.supplierId = supplier.id;
+  } else {
+    order.assignedVehicleId = null;
+    order.supplierId = null;
+  }
 
   return { ok: true };
 }
@@ -218,18 +332,11 @@ export function disableFleetVehicle(vehicleId: string): DisruptionResult {
   if (!vehicle) {
     return { ok: false, statusCode: 404, message: `Vehicle ${vehicleId} not found.` };
   }
-  if (vehicle.status === 'maintenance') {
+  if (vehicle.status !== 'available') {
     return {
       ok: false,
       statusCode: 409,
-      message: `${vehicle.callSign} is already in maintenance.`,
-    };
-  }
-  if (vehicle.status === 'in_transit') {
-    return {
-      ok: false,
-      statusCode: 409,
-      message: `${vehicle.callSign} is currently in transit and cannot be disabled from idle pool.`,
+      message: `${vehicle.callSign} is ${vehicle.status} and cannot be disabled from the available fleet.`,
     };
   }
 

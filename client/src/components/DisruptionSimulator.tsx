@@ -4,9 +4,12 @@ import type { DashboardSnapshot, EmergencySeverity } from '../types/domain';
 interface DisruptionSimulatorProps {
   snapshot: DashboardSnapshot;
   onDisruptionApplied: (message: string) => Promise<void>;
+  operatorAuthenticated: boolean;
+  csrfToken: string | null;
 }
 
 interface DisruptionApiResponse {
+  error?: string;
   message?: string;
   stalePlansCount?: number;
 }
@@ -14,6 +17,8 @@ interface DisruptionApiResponse {
 export function DisruptionSimulator({
   snapshot,
   onDisruptionApplied,
+  operatorAuthenticated,
+  csrfToken,
 }: DisruptionSimulatorProps) {
   const openRoads = useMemo(
     () => snapshot.roads.filter((r) => r.status !== 'blocked'),
@@ -28,10 +33,7 @@ export function DisruptionSimulator({
     [snapshot.suppliers],
   );
   const escalatableEmergencies = useMemo(
-    () =>
-      snapshot.emergencies.filter(
-        (e) => e.status === 'active' && e.severity !== 'critical',
-      ),
+    () => snapshot.emergencies.filter((e) => e.status === 'active' && e.severity !== 'critical'),
     [snapshot.emergencies],
   );
   const allCatalogItems = useMemo(() => {
@@ -47,22 +49,14 @@ export function DisruptionSimulator({
   }, [snapshot.suppliers]);
 
   const [selectedRoadId, setSelectedRoadId] = useState(openRoads[0]?.id ?? '');
-  const [selectedVehicleId, setSelectedVehicleId] = useState(
-    availableVehicles[0]?.id ?? '',
-  );
-  const [selectedSupplierId, setSelectedSupplierId] = useState(
-    operationalSuppliers[0]?.id ?? '',
-  );
+  const [selectedVehicleId, setSelectedVehicleId] = useState(availableVehicles[0]?.id ?? '');
+  const [selectedSupplierId, setSelectedSupplierId] = useState(operationalSuppliers[0]?.id ?? '');
 
   const selectedSupplier = useMemo(
-    () =>
-      operationalSuppliers.find((s) => s.id === selectedSupplierId) ??
-      operationalSuppliers[0],
+    () => operationalSuppliers.find((s) => s.id === selectedSupplierId) ?? operationalSuppliers[0],
     [operationalSuppliers, selectedSupplierId],
   );
-  const [selectedItemId, setSelectedItemId] = useState(
-    selectedSupplier?.inventory[0]?.id ?? '',
-  );
+  const [selectedItemId, setSelectedItemId] = useState(selectedSupplier?.inventory[0]?.id ?? '');
   const [depleteQty, setDepleteQty] = useState('100');
 
   const [selectedEmergencyId, setSelectedEmergencyId] = useState(
@@ -90,9 +84,7 @@ export function DisruptionSimulator({
   const effectiveItemId = selectedSupplier?.inventory.some((i) => i.id === selectedItemId)
     ? selectedItemId
     : (selectedSupplier?.inventory[0]?.id ?? '');
-  const effectiveEmergencyId = escalatableEmergencies.some(
-    (e) => e.id === selectedEmergencyId,
-  )
+  const effectiveEmergencyId = escalatableEmergencies.some((e) => e.id === selectedEmergencyId)
     ? selectedEmergencyId
     : (escalatableEmergencies[0]?.id ?? '');
   const effectiveNewSupplyItemId = allCatalogItems.some((i) => i.id === newSupplyItemId)
@@ -103,19 +95,24 @@ export function DisruptionSimulator({
     actionKey: string,
     url: string,
     payload: Record<string, unknown>,
-  ) {
+  ): Promise<boolean> {
     setBusyAction(actionKey);
     setFeedback(null);
     setSimError(null);
     try {
       const response = await fetch(url, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(csrfToken ? { 'X-CSRF-Token': csrfToken } : {}),
+        },
         body: JSON.stringify(payload),
       });
       const body = (await response.json().catch(() => ({}))) as DisruptionApiResponse;
       if (!response.ok) {
-        throw new Error(body.message ?? `Disruption request failed (${response.status})`);
+        throw new Error(
+          body.message ?? body.error ?? `Disruption request failed (${response.status})`,
+        );
       }
 
       const staleNote =
@@ -125,8 +122,10 @@ export function DisruptionSimulator({
       const msg = `${body.message ?? 'Disruption applied.'}${staleNote}`;
       setFeedback(msg);
       await onDisruptionApplied(msg);
+      return true;
     } catch (err) {
       setSimError(err instanceof Error ? err.message : 'Unable to apply disruption');
+      return false;
     } finally {
       setBusyAction(null);
     }
@@ -149,7 +148,7 @@ export function DisruptionSimulator({
       return;
     }
 
-    await postDisruption('add-emergency', '/api/simulation/emergencies', {
+    const added = await postDisruption('add-emergency', '/api/simulation/emergencies', {
       title: newTitle.trim(),
       region: newRegion.trim(),
       severity: newSeverity,
@@ -159,7 +158,7 @@ export function DisruptionSimulator({
         quantity: qty,
       },
     });
-    setNewTitle('');
+    if (added) setNewTitle('');
   }
 
   return (
@@ -182,6 +181,34 @@ export function DisruptionSimulator({
         </span>
       </div>
 
+      <ol
+        aria-label="Disruption response workflow"
+        className="mt-4 grid grid-cols-1 gap-2 text-xs sm:grid-cols-3"
+      >
+        <li className="rounded border border-amber-700/60 bg-amber-950/30 p-2.5">
+          <span className="font-bold text-amber-200">1 · Disruption</span>
+          <span className="mt-1 block text-slate-300">Apply one simulated scenario change.</span>
+        </li>
+        <li className="rounded border border-slate-300 bg-slate-50 p-2.5">
+          <span className="font-bold text-slate-900">2 · Run coordination</span>
+          <span className="mt-1 block text-slate-600">
+            Operator starts a new swarm run manually.
+          </span>
+        </li>
+        <li className="rounded border border-slate-300 bg-slate-50 p-2.5">
+          <span className="font-bold text-slate-900">3 · Review plans</span>
+          <span className="mt-1 block text-slate-600">
+            Proposals remain pending operator approval.
+          </span>
+        </li>
+      </ol>
+
+      {!operatorAuthenticated && (
+        <p className="mt-3 text-xs font-medium text-slate-600" role="note">
+          Operator sign-in is required to apply simulated disruptions.
+        </p>
+      )}
+
       {feedback && (
         <div
           className="mt-3 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-950"
@@ -201,7 +228,12 @@ export function DisruptionSimulator({
         </div>
       )}
 
-      <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-2">
+      <fieldset
+        disabled={!operatorAuthenticated}
+        className="mt-4 border-0 p-0 disabled:opacity-70"
+        aria-label="Operator disruption controls"
+      >
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
         {/* 1. Block Road Corridor */}
         <div className="rounded-md border border-slate-200 bg-slate-50 p-3.5">
           <h3 className="text-xs font-bold uppercase tracking-wide text-slate-800">
@@ -520,6 +552,7 @@ export function DisruptionSimulator({
           </button>
         </div>
       </form>
+      </fieldset>
     </section>
   );
 }

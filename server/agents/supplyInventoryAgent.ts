@@ -2,6 +2,7 @@ import type { ScenarioData } from '../data/seedScenario.js';
 import {
   SupplyInventoryResultSchema,
   type DemandPriorityResult,
+  type ProposedReliefPlan,
   type SupplyAllocation,
   type SupplyInventoryResult,
 } from '../models/agent.js';
@@ -10,6 +11,7 @@ import { buildSafeRoadGraph, findShortestSafePath } from './routeGraph.js';
 export function runSupplyInventoryAgent(
   scenario: ScenarioData,
   demandPriority: DemandPriorityResult,
+  approvedPlans: readonly ProposedReliefPlan[] = [],
 ): SupplyInventoryResult {
   // Clone supplier inventory so planning never mutates shared scenario state.
   const workingSuppliers = scenario.suppliers
@@ -22,6 +24,18 @@ export function runSupplyInventoryAgent(
   const safeGraph = buildSafeRoadGraph(scenario.roads);
   const allocations: SupplyAllocation[] = [];
   const unmetItems: SupplyInventoryResult['unmetItems'] = [];
+  const committedPlans = approvedPlans.filter((plan) => plan.status === 'approved');
+  const committedAllocations = committedPlans.flatMap((plan) =>
+    plan.selectedSupplies.map((supply) => ({
+      orderId: plan.orderId,
+      supplierId: plan.supplierId,
+      supplierName: plan.supplierName,
+      itemId: supply.itemId,
+      itemName: supply.itemName,
+      quantity: supply.quantity,
+      unit: supply.unit,
+    })),
+  );
 
   for (const location of demandPriority.rankedLocations) {
     const pendingOrders = scenario.orders.filter(
@@ -29,8 +43,28 @@ export function runSupplyInventoryAgent(
     );
 
     for (const order of pendingOrders) {
-      for (const reqItem of order.requestedItems) {
-        let remainingNeeded = Math.max(0, reqItem.quantity);
+      const requestedItems = new Map<
+        string,
+        (typeof order.requestedItems)[number]
+      >();
+      for (const item of order.requestedItems) {
+        const key = `${item.itemName}\u0000${item.unit}`;
+        const existing = requestedItems.get(key);
+        requestedItems.set(key, existing ? { ...existing, quantity: existing.quantity + item.quantity } : item);
+      }
+
+      for (const reqItem of requestedItems.values()) {
+        const allocationStart = allocations.length;
+        const committedQuantity = committedAllocations
+          .filter(
+            (allocation) =>
+              allocation.orderId === order.id &&
+              allocation.itemName === reqItem.itemName &&
+              allocation.unit === reqItem.unit,
+          )
+          .reduce((sum, allocation) => sum + allocation.quantity, 0);
+        let remainingNeeded = Math.max(0, reqItem.quantity - committedQuantity);
+        if (remainingNeeded === 0) continue;
 
         // Score all feasible suppliers that have positive stock AND a non-blocked route
         const candidates = workingSuppliers
@@ -83,6 +117,11 @@ export function runSupplyInventoryAgent(
           });
         }
 
+        for (let index = allocationStart; index < allocations.length; index += 1) {
+          const allocation = allocations[index];
+          if (allocation) allocation.unmetQuantity = remainingNeeded;
+        }
+
         if (remainingNeeded > 0) {
           unmetItems.push({
             emergencyId: order.emergencyId,
@@ -99,6 +138,7 @@ export function runSupplyInventoryAgent(
 
   return SupplyInventoryResultSchema.parse({
     allocations,
+    committedAllocations,
     unmetItems,
   });
 }

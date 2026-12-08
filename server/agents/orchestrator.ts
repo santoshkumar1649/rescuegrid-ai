@@ -1,8 +1,12 @@
+import { randomUUID } from 'node:crypto';
+import { performance } from 'node:perf_hooks';
 import type { ScenarioData } from '../data/seedScenario.js';
 import {
   CoordinationRunResultSchema,
   type AgentEvent,
+  type AgentName,
   type CoordinationRunResult,
+  type ProposedReliefPlan,
 } from '../models/agent.js';
 import { createAgentEvent } from '../services/agentEventService.js';
 import { runDemandPriorityAgent } from './demandPriorityAgent.js';
@@ -30,10 +34,21 @@ const DEFAULT_AGENTS: OrchestratorAgents = {
 export function runCoordinationWorkflow(
   scenario: ScenarioData,
   agents: OrchestratorAgents = DEFAULT_AGENTS,
+  approvedPlans: readonly ProposedReliefPlan[] = [],
 ): CoordinationRunResult {
-  const runId = `run-${Date.now()}`;
+  const runId = `run-${randomUUID()}`;
   const startedAt = new Date().toISOString();
   const events: AgentEvent[] = [];
+  let activeAgent: AgentName = 'SituationAwarenessAgent';
+  const inputSummary = {
+    scenarioName: scenario.scenarioName,
+    activeIncidents: scenario.emergencies.filter((incident) => incident.status === 'active').length,
+    pendingOrders: scenario.orders.filter((order) => order.status === 'pending').length,
+    operationalSuppliers: scenario.suppliers.filter((supplier) => supplier.status !== 'offline')
+      .length,
+    availableVehicles: scenario.vehicles.filter((vehicle) => vehicle.status === 'available').length,
+    roadCorridors: scenario.roads.length,
+  };
 
   let situationAssessment: CoordinationRunResult['situationAssessment'] = null;
   let demandPriority: CoordinationRunResult['demandPriority'] = null;
@@ -50,7 +65,9 @@ export function runCoordinationWorkflow(
         explanation: 'Scanning active emergencies, weather, and road corridor conditions.',
       }),
     );
+    const situationStartedAt = performance.now();
     situationAssessment = agents.situationAwareness(scenario);
+    const situationDurationMs = Math.round(performance.now() - situationStartedAt);
     events.push(
       createAgentEvent({
         runId,
@@ -58,9 +75,11 @@ export function runCoordinationWorkflow(
         eventType: 'emergency_locations_identified',
         status: situationAssessment.blockedCorridors.length > 0 ? 'warning' : 'completed',
         explanation: situationAssessment.summary,
+        durationMs: situationDurationMs,
       }),
     );
 
+    activeAgent = 'DemandPriorityAgent';
     events.push(
       createAgentEvent({
         runId,
@@ -70,7 +89,9 @@ export function runCoordinationWorkflow(
         explanation: 'Calculating transparent priority scores for affected regions.',
       }),
     );
+    const demandStartedAt = performance.now();
     demandPriority = agents.demandPriority(scenario, situationAssessment);
+    const demandDurationMs = Math.round(performance.now() - demandStartedAt);
     const topLocation = demandPriority.rankedLocations[0];
     events.push(
       createAgentEvent({
@@ -81,9 +102,11 @@ export function runCoordinationWorkflow(
         explanation: topLocation
           ? `Ranked ${demandPriority.rankedLocations.length} region(s). Highest priority: ${topLocation.region} (${topLocation.priorityScore}/100).`
           : 'No active regions required priority ranking.',
+        durationMs: demandDurationMs,
       }),
     );
 
+    activeAgent = 'SupplyInventoryAgent';
     events.push(
       createAgentEvent({
         runId,
@@ -93,7 +116,9 @@ export function runCoordinationWorkflow(
         explanation: 'Matching regional supplier inventory against pending relief orders.',
       }),
     );
-    supplyInventory = agents.supplyInventory(scenario, demandPriority);
+    const supplyStartedAt = performance.now();
+    supplyInventory = agents.supplyInventory(scenario, demandPriority, approvedPlans);
+    const supplyDurationMs = Math.round(performance.now() - supplyStartedAt);
     events.push(
       createAgentEvent({
         runId,
@@ -101,9 +126,11 @@ export function runCoordinationWorkflow(
         eventType: 'inventory_matching_completed',
         status: supplyInventory.unmetItems.length > 0 ? 'warning' : 'completed',
         explanation: `Generated ${supplyInventory.allocations.length} supply allocation(s) with ${supplyInventory.unmetItems.length} shortfall item(s).`,
+        durationMs: supplyDurationMs,
       }),
     );
 
+    activeAgent = 'FleetRouteAgent';
     events.push(
       createAgentEvent({
         runId,
@@ -113,7 +140,9 @@ export function runCoordinationWorkflow(
         explanation: 'Evaluating vehicle capacities and safe non-blocked road corridors.',
       }),
     );
+    const fleetStartedAt = performance.now();
     fleetRoute = agents.fleetRoute(scenario, demandPriority, supplyInventory);
+    const fleetDurationMs = Math.round(performance.now() - fleetStartedAt);
     const feasibleCount = fleetRoute.recommendations.filter((r) => r.feasible).length;
     events.push(
       createAgentEvent({
@@ -123,9 +152,11 @@ export function runCoordinationWorkflow(
         status:
           feasibleCount < fleetRoute.recommendations.length ? 'warning' : 'completed',
         explanation: `Evaluated ${fleetRoute.recommendations.length} dispatch leg(s); ${feasibleCount} feasible route(s) identified.`,
+        durationMs: fleetDurationMs,
       }),
     );
 
+    activeAgent = 'LogisticsCoordinatorAgent';
     events.push(
       createAgentEvent({
         runId,
@@ -135,6 +166,7 @@ export function runCoordinationWorkflow(
         explanation: 'Synthesizing feasible relief plans for operator review.',
       }),
     );
+    const coordinatorStartedAt = performance.now();
     const proposedPlans = agents.logisticsCoordinator({
       runId,
       situation: situationAssessment,
@@ -142,6 +174,7 @@ export function runCoordinationWorkflow(
       supplyInventory,
       fleetRoute,
     });
+    const coordinatorDurationMs = Math.round(performance.now() - coordinatorStartedAt);
     events.push(
       createAgentEvent({
         runId,
@@ -149,6 +182,7 @@ export function runCoordinationWorkflow(
         eventType: 'relief_plan_generated',
         status: 'completed',
         explanation: `Generated ${proposedPlans.length} proposed relief plan(s) awaiting operator approval.`,
+        durationMs: coordinatorDurationMs,
       }),
     );
 
@@ -157,6 +191,7 @@ export function runCoordinationWorkflow(
       status: 'completed',
       startedAt,
       completedAt: new Date().toISOString(),
+      inputSummary,
       situationAssessment,
       demandPriority,
       supplyInventory,
@@ -169,7 +204,7 @@ export function runCoordinationWorkflow(
     events.push(
       createAgentEvent({
         runId,
-        agentName: 'LogisticsCoordinatorAgent',
+        agentName: activeAgent,
         eventType: 'coordination_failed',
         status: 'failed',
         explanation: `Coordination halted: ${message}`,
@@ -181,6 +216,7 @@ export function runCoordinationWorkflow(
       status: 'failed',
       startedAt,
       completedAt: new Date().toISOString(),
+      inputSummary,
       situationAssessment,
       demandPriority,
       supplyInventory,

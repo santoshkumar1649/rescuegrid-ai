@@ -24,9 +24,16 @@ export function errorHandler(
   res: Response,
   _next: NextFunction,
 ): void {
-  const statusCode = err instanceof AppError ? err.statusCode : 500;
+  const bodyParserError = err as Error & { status?: unknown; type?: unknown };
+  const isMalformedJson =
+    bodyParserError.type === 'entity.parse.failed' && bodyParserError.status === 400;
+  const statusCode = err instanceof AppError ? err.statusCode : isMalformedJson ? 400 : 500;
   const message =
-    statusCode >= 500 && config.isProduction ? 'Internal Server Error' : err.message;
+    isMalformedJson
+      ? 'Malformed JSON request body'
+      : statusCode >= 500 && config.isProduction
+        ? 'Internal Server Error'
+        : err.message;
 
   if (statusCode >= 500) {
     console.error('[Server Error]', err);

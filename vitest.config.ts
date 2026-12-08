@@ -5,10 +5,7 @@ export default defineConfig({
   plugins: [react()],
   test: {
     globals: true,
-    environmentMatchGlobs: [
-      ['tests/**/*.test.tsx', 'jsdom'],
-      ['tests/**/*.test.ts', 'node'],
-    ],
+    environment: 'node',
     setupFiles: ['./tests/setup.ts'],
   },
 });

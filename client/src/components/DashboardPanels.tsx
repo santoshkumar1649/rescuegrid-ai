@@ -19,7 +19,7 @@ function severityTone(severity: EmergencySeverity): BadgeTone {
 
 function vehicleTone(status: VehicleStatus): BadgeTone {
   if (status === 'available') return 'normal';
-  if (status === 'in_transit') return 'warning';
+  if (status === 'reserved' || status === 'in_transit') return 'warning';
   return 'critical';
 }
 
@@ -41,9 +41,24 @@ function formatLabel(value: string): string {
 
 interface EmergenciesPanelProps {
   emergencies: EmergencyEvent[];
+  orders: ReliefOrder[];
+  roads: RoadSegment[];
 }
 
-export function EmergenciesPanel({ emergencies }: EmergenciesPanelProps) {
+const SEVERITY_ORDER: Record<EmergencySeverity, number> = {
+  critical: 0,
+  high: 1,
+  moderate: 2,
+  low: 3,
+};
+
+export function EmergenciesPanel({ emergencies, orders, roads }: EmergenciesPanelProps) {
+  const sortedEmergencies = [...emergencies].sort(
+    (a, b) =>
+      SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity] ||
+      b.affectedPopulation - a.affectedPopulation,
+  );
+
   return (
     <section
       aria-labelledby="emergencies-heading"
@@ -51,7 +66,7 @@ export function EmergenciesPanel({ emergencies }: EmergenciesPanelProps) {
     >
       <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-3">
         <h2 id="emergencies-heading" className="text-base font-bold text-slate-900">
-          Active Emergencies &amp; Affected Regions
+          Priority Incidents · Active Emergencies
         </h2>
         <span className="text-xs font-medium text-slate-600">{emergencies.length} total</span>
       </div>
@@ -60,23 +75,49 @@ export function EmergenciesPanel({ emergencies }: EmergenciesPanelProps) {
         <p className="py-6 text-sm text-slate-600">No active emergencies reported.</p>
       ) : (
         <ul className="mt-4 space-y-3">
-          {emergencies.map((em) => (
-            <li key={em.id} className="rounded-md border border-slate-200 bg-slate-50 p-3.5">
-              <div className="flex flex-wrap items-start justify-between gap-2">
-                <div>
-                  <h3 className="text-sm font-semibold text-slate-900">{em.title}</h3>
-                  <p className="text-xs font-medium text-slate-700">
-                    Region: {em.region} · Pop. affected: {em.affectedPopulation.toLocaleString()}
-                  </p>
+          {sortedEmergencies.map((em) => {
+            const pendingOrders = orders.filter(
+              (order) => order.emergencyId === em.id && order.status === 'pending',
+            );
+            const affectedRoads = roads.filter(
+              (road) =>
+                (road.fromRegion === em.region || road.toRegion === em.region) &&
+                road.status !== 'open',
+            );
+            const demand = pendingOrders
+              .flatMap((order) => order.requestedItems)
+              .map((item) => `${item.quantity} ${item.unit} ${item.itemName}`)
+              .join(', ');
+            return (
+              <li key={em.id} className="rounded-md border border-slate-200 bg-slate-50 p-3.5">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-semibold text-slate-900">{em.title}</h3>
+                    <p className="text-xs font-medium text-slate-700">
+                      Region: {em.region} · Pop. affected: {em.affectedPopulation.toLocaleString()}
+                    </p>
+                  </div>
+                  <StatusBadge label={em.severity} tone={severityTone(em.severity)} />
                 </div>
-                <StatusBadge label={em.severity} tone={severityTone(em.severity)} />
-              </div>
-              <p className="mt-2 text-xs text-slate-600">{em.description}</p>
-              <p className="mt-2 text-xs font-medium text-slate-700">
-                Weather: <span className="capitalize">{formatLabel(em.weather)}</span>
-              </p>
-            </li>
-          ))}
+                <p className="mt-2 text-xs text-slate-600">{em.description}</p>
+                <p className="mt-2 text-xs font-medium text-slate-700">
+                  Weather: <span className="capitalize">{formatLabel(em.weather)}</span>
+                </p>
+                <p className="mt-2 text-xs text-slate-700">
+                  <span className="font-semibold text-slate-900">Pending demand: </span>
+                  {pendingOrders.length > 0 ? demand : 'No pending relief orders'}
+                </p>
+                <p className="mt-1 text-xs text-slate-700">
+                  <span className="font-semibold text-slate-900">Roads: </span>
+                  {affectedRoads.length > 0
+                    ? affectedRoads
+                        .map((road) => `${road.name} (${formatLabel(road.status)})`)
+                        .join(', ')
+                    : 'No hazardous or blocked adjacent corridors'}
+                </p>
+              </li>
+            );
+          })}
         </ul>
       )}
     </section>
@@ -183,8 +224,7 @@ export function SuppliersPanel({ suppliers }: SuppliersPanelProps) {
               {supplier.inventory.map((item) => (
                 <li key={item.id} className="flex items-center justify-between py-1.5">
                   <span className="text-slate-800">
-                    {item.name}{' '}
-                    <span className="text-slate-500">({item.category})</span>
+                    {item.name} <span className="text-slate-500">({item.category})</span>
                   </span>
                   <span className="font-semibold text-slate-900">
                     {item.quantity} {item.unit}
@@ -220,7 +260,10 @@ export function FleetAndRoadsPanel({ vehicles, roads }: FleetAndRoadsPanelProps)
 
         <ul className="mt-4 divide-y divide-slate-100">
           {vehicles.map((vehicle) => (
-            <li key={vehicle.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
+            <li
+              key={vehicle.id}
+              className="flex flex-wrap items-center justify-between gap-2 py-2.5"
+            >
               <div>
                 <p className="text-sm font-semibold text-slate-900">{vehicle.callSign}</p>
                 <p className="text-xs text-slate-600">
@@ -228,10 +271,7 @@ export function FleetAndRoadsPanel({ vehicles, roads }: FleetAndRoadsPanelProps)
                   {vehicle.currentLocation.name}
                 </p>
               </div>
-              <StatusBadge
-                label={formatLabel(vehicle.status)}
-                tone={vehicleTone(vehicle.status)}
-              />
+              <StatusBadge label={formatLabel(vehicle.status)} tone={vehicleTone(vehicle.status)} />
             </li>
           ))}
         </ul>
@@ -254,8 +294,8 @@ export function FleetAndRoadsPanel({ vehicles, roads }: FleetAndRoadsPanelProps)
               <div>
                 <p className="text-sm font-semibold text-slate-900">{road.name}</p>
                 <p className="text-xs text-slate-600">
-                  {road.fromRegion} → {road.toRegion} · {road.distanceKm} km (~{road.estimatedMinutes}{' '}
-                  min)
+                  {road.fromRegion} → {road.toRegion} · {road.distanceKm} km (~
+                  {road.estimatedMinutes} min)
                 </p>
               </div>
               <StatusBadge label={road.status} tone={roadTone(road.status)} />
